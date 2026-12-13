@@ -206,7 +206,7 @@ def call_model(text, purpose, tag_id, kind, context=""):
 def main():
     global mode
     send({"jsonrpc": "2.0", "id": "h1", "method": "hello",
-          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.3"}}})
+          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.4"}}})
     for line in sys.stdin:
         line = line.strip()
         if not line:

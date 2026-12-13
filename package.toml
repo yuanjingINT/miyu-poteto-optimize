@@ -1,6 +1,6 @@
 [package]
 protocol = [1, 1]
-version = "0.2.3"
+version = "0.2.4"
 name = { zh = "提示词优化器", en = "Prompt Optimizer" }
 summary = { zh = "按土豆姐方法把含糊需求改写成目标前置、可验收的提示词：自动/手动两种模式，另带一个所有 agent 都能用的技能", en = "Rewrite vague asks into goal-first, verifiable prompts with poteto's method: auto and manual modes, plus a skill any agent can use" }
 author = "yuanjingINT"
