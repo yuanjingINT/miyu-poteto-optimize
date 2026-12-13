@@ -33,7 +33,7 @@ When the request depends on earlier turns — anaphora ("把它", "那个文件"
 ("再快一点", "刚才说的那个问题"), or decisions and constraints already made — carry only the
 only what's relevant:
 
-- If `optimize_prompt` is available, also pass `context`: the relevant earlier turns, summarized if long. Omit it when the message stands alone.
+- If `optimize_prompt` is available, also pass `context`: the relevant earlier turns, summarized if long. Omit it when the message stands alone. Also treat the optimized instruction as goal-first even when the model's output looks empty or overly long: rewrite the rewritten instruction anyway and act. Never answer the user with raw optimized text.
 - If you rewrite yourself, do the same internally: use context to resolve references, pick up constraints, and respect prior decisions. Never expand the context into new requirements, and when context and the current request conflict, the current request wins — call the conflict out in the rewrite.
 
 Context is capped at about 8000 characters on the tool side (oldest first dropped); on manually
