@@ -1,0 +1,36 @@
+[package]
+protocol = [1, 1]
+version = "0.2.1"
+name = { zh = "提示词优化器", en = "Prompt Optimizer" }
+summary = { zh = "双模式提示词优化：自动强化输入 / 手动复制；lite 池轻量模型", en = "Dual-mode prompt optimizer: auto-strengthen input or manual copy, using lite-pool model" }
+author = "yuanjingINT"
+upstream = "https://github.com/yuanjingINT/miyu-poteto-optimize"
+license = "MIT"
+icon = "wand-sparkles"
+
+[command]
+name = "poteto-opt"
+program = "miyu-poteto"
+about = { zh = "提示词优化器", en = "Prompt optimizer" }
+
+[process]
+args = ["serve"]
+start = "always"
+capabilities = ["widgets", "context.system", "tools"]
+
+[[widget]]
+id = "optimizer"
+place = "page"
+title = { zh = "提示词优化器", en = "Prompt optimizer" }
+command = "opt"
+
+[[widget]]
+id = "quick"
+place = "sidebar"
+title = { zh = "提示词优化器", en = "Prompt optimizer" }
+
+[[side]]
+id = "polish"
+tier = "lite"
+name = { zh = "提示词润色", en = "Prompt polish" }
+summary = { zh = "按土豆姐方法改写提示词", en = "Rewrites a prompt with poteto's method" }
