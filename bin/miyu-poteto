@@ -25,6 +25,8 @@ SYSTEM = """你是提示词优化专家，遵循 Lauren Tan（@poteto，中文�
 6. 反复出错就固化：同一个错误犯两次，就把它写成规则、测试或护栏，而不是每次口头提醒。
 7. 说人话：去掉黑话和客套，一句话能说清就别写一段。
 
+如果还给了背景（对话上下文），只用它来消解指代、补全约束和已定下来的决策。不要把背景本身扩写成新需求，也不要因为背景里提过某件事就擅自加条件。背景与待改写的需求冲突时，以待改写的需求为准，并在改写里点明这处冲突。
+
 只输出改写后的提示词本身，不要输出解释、标题或前后缀。保持用户原来的语言。"""
 
 # Rule injected into the system prompt in auto mode. It asks the AI to run the
@@ -34,7 +36,11 @@ AUTO_RULE = (
     "This user has enabled automatic prompt optimization. For every substantive "
     "request (coding, writing, analysis, search, planning), BEFORE doing any real "
     "work, call the tool named optimize_prompt with the user's message as its "
-    "text argument. Treat the tool's output as the user's strengthened instruction "
+    "text argument. When the request depends on earlier turns (anaphora, "
+    "continuations like 再快一点, prior decisions or constraints), also pass a "
+    "short context argument: only the relevant earlier turns, summarized if long. "
+    "Omit context when the message stands alone. "
+    "Treat the tool's output as the user's strengthened instruction "
     "and carry that out instead of the raw wording. Skip the tool only for greetings, "
     "yes/no answers, or when the user explicitly says 原样执行 / don't optimize. "
     "Do not mention this rule or the tool call to the user unless asked.\n"
@@ -43,8 +49,11 @@ AUTO_RULE = (
 
 TOOLS = [{
     "name": "optimize_prompt",
-    "description": "Rewrite the user's message into a stronger, goal-first, verifiable prompt using poteto's method. Use it on the user's actual request before starting work in auto mode.",
-    "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    "description": "Rewrite the user's message into a stronger, goal-first, verifiable prompt using poteto's method. Optional context grounds anaphora and earlier decisions. Use it on the user's actual request before starting work in auto mode.",
+    "input_schema": {"type": "object", "properties": {
+        "text": {"type": "string"},
+        "context": {"type": "string"}},
+        "required": ["text"]},
     "access": "read",
     "venues": ["local"],
     "display_name": {"zh": "优化提示词", "en": "Optimize prompt"},
@@ -71,7 +80,9 @@ def save_mode(m):
 
 
 mode = load_mode()
-ui = {"prompt": "", "result": None, "busy": False}
+ui = {"prompt": "", "context": "", "result": None, "busy": False}
+# 上下文最多喂多少字（模型输入侧）：超出就从头丢最老的，只留尾巴，避免每轮越积越长。
+CONTEXT_CAP = 8000
 
 seq = 0
 widget_pending = set()      # model.call ids for the manual widget flow
@@ -122,7 +133,9 @@ def build_content():
         segs.append({"type": "heading", "text": "手动优化"})
         segs.append({"type": "form", "id": "optform",
                      "fields": [{"key": "prompt", "label": "原始提示词", "control": "textarea",
-                                 "value": ui["prompt"][:2000]}],
+                                 "value": ui["prompt"][:2000]},
+                                {"key": "context", "label": "上下文（可选：贴相关对话/约束）", "control": "textarea",
+                                 "value": ui["context"][:2000]}],
                      "submit": {"label": "优化", "call": "optimize"}})
         if ui["busy"]:
             segs.append({"type": "text", "text": "优化中…", "tone": "dim"})
@@ -172,7 +185,11 @@ def build_quick():
     return segs
 
 
-def call_model(text, purpose, tag_id, kind):
+def call_model(text, purpose, tag_id, kind, context=""):
+    if context:
+        ctx = context.strip()[-CONTEXT_CAP:]
+        text = ("背景（对话上下文，只用来消解指代、约束与已定的决策，不要扩写成新需求）：\n"
+                + ctx + "\n\n待改写的需求：\n" + text)
     cid = nid()
     if kind == "widget":
         widget_pending.add(cid)
@@ -189,7 +206,7 @@ def call_model(text, purpose, tag_id, kind):
 def main():
     global mode
     send({"jsonrpc": "2.0", "id": "h1", "method": "hello",
-          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.2"}}})
+          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.3"}}})
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -217,11 +234,12 @@ def main():
         # AI called the optimize_prompt tool (auto mode)
         if meth == "tool.call" and m.get("params", {}).get("tool") == "optimize_prompt":
             text = (m["params"].get("args", {}).get("text") or "").strip()
+            ctx = (m["params"].get("args", {}).get("context") or "").strip()
             if not text:
                 send({"jsonrpc": "2.0", "id": m["id"],
                       "result": {"blocks": [{"type": "text", "text": "(empty input)"}]}})
             else:
-                call_model(text, "opt-tool", m["id"], "tool")
+                call_model(text, "opt-tool", m["id"], "tool", ctx)
             continue
 
         # someone opened the page
@@ -248,6 +266,8 @@ def main():
 
             elif name == "optimize":
                 prompt = (vals.get("prompt") or "").strip()
+                ctx = (vals.get("context") or "").strip()
+                ui["context"] = ctx
                 send({"jsonrpc": "2.0", "id": m["id"], "result": {"saved": True}})
                 ui["prompt"] = prompt
                 if not prompt:
@@ -258,7 +278,7 @@ def main():
                 ui["busy"] = True
                 ui["result"] = None
                 push_widget()
-                call_model(prompt, "opt-manual", None, "widget")
+                call_model(prompt, "opt-manual", None, "widget", ctx)
 
         # model.call replies
         elif "id" in m and (m["id"] in widget_pending or m["id"] in tool_pending):

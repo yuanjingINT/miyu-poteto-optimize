@@ -27,6 +27,18 @@ Do **not** use it for greetings, yes/no answers, pure lookups, or when the perso
 
 If the session has the `optimize_prompt` tool (from the `poteto-optimize` package), call it with the user's message and treat its output as the instruction. Otherwise do the rewrite yourself with the method below. Either way, do not mention the rewrite unless asked.
 
+## Combine with context
+
+When the request depends on earlier turns — anaphora ("把它", "那个文件"), continuations
+("再快一点", "刚才说的那个问题"), or decisions and constraints already made — carry only the
+only what's relevant:
+
+- If `optimize_prompt` is available, also pass `context`: the relevant earlier turns, summarized if long. Omit it when the message stands alone.
+- If you rewrite yourself, do the same internally: use context to resolve references, pick up constraints, and respect prior decisions. Never expand the context into new requirements, and when context and the current request conflict, the current request wins — call the conflict out in the rewrite.
+
+Context is capped at about 8000 characters on the tool side (oldest first dropped); on manually
+rewriting, keep it to what the current sentence actually depends on.
+
 ## Method
 
 Work through these in order. The rewrite is done when each line is answered.
@@ -38,6 +50,7 @@ Work through these in order. The rewrite is done when each line is answered.
 5. **Evidence-based acceptance.** Require proof by running things or by checkable artefacts: show how each conclusion maps to evidence, and mark what is still unverified. For performance work, set the benchmark first, compare before and after, and forbid editing tests to fit the result.
 6. **Freeze repeated mistakes.** The second time the same error happens, turn it into a rule, a test, or a guardrail instead of a verbal reminder.
 7. **Say it plainly.** Drop jargon and pleasantries. If one sentence is enough, write one sentence.
+8. **Use context only to ground.** If background is given, use it to resolve references and carry forward constraints and decisions. Do not turn background into new requirements. The current request wins any conflict.
 
 ## Output
 
