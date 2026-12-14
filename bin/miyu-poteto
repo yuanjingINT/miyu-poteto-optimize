@@ -85,8 +85,8 @@ ui = {"prompt": "", "context": "", "result": None, "busy": False}
 CONTEXT_CAP = 8000
 
 seq = 0
-widget_pending = set()      # model.call ids for the manual widget flow
-tool_pending = {}           # model.call id -> original tool.call id
+widget_pending = {}         # model.call id -> {"text", "context", "side"}
+tool_pending = {}           # model.call id -> {"tid", "text", "context", "side"}
 
 # ---- wire helpers -----------------------------------------------------------
 def send(msg):
@@ -126,26 +126,28 @@ def build_content():
     ]
     if auto:
         segs.append({"type": "text",
-                     "text": "自动模式已开启：此后每条实质消息，AI 会先用 lite 池轻量模型按土豆姐方法重写你的指令，再执行。简单寒暄和明确说「原样执行」的会跳过。",
+                     "text": "自动模式已开启：此后每条实质消息，AI 会先用轻量模型按土豆姐方法重写你的指令，再执行。简单寒暄和明确说「原样执行」的会跳过。",
                      "tone": "good"})
-        segs.append({"type": "text", "text": "想改回手动，选上面的「手动优化」保存即可。", "tone": "dim"})
-    else:
-        segs.append({"type": "heading", "text": "手动优化"})
-        segs.append({"type": "form", "id": "optform",
-                     "fields": [{"key": "prompt", "label": "原始提示词", "control": "textarea",
-                                 "value": ui["prompt"][:2000]},
-                                {"key": "context", "label": "上下文（可选：贴相关对话/约束）", "control": "textarea",
-                                 "value": ui["context"][:2000]}],
-                     "submit": {"label": "优化", "call": "optimize"}})
-        if ui["busy"]:
-            segs.append({"type": "text", "text": "优化中…", "tone": "dim"})
-        if ui["result"] is not None:
-            segs.append({"type": "heading", "text": "优化结果"})
-            for piece in parts_of(ui["result"][:12000]):
-                segs.append({"type": "text", "text": piece})
-            segs.append({"type": "buttons", "items": [
-                {"label": "复制结果", "action": {"copy": ui["result"][:2000]}},
-            ]})
+    segs.append({"type": "heading", "text": "手动优化"})
+    segs.append({"type": "text",
+                 "text": "自动模式下手动优化照样能用；结果只在这里显示，不会改自动模式的行为。" if auto
+                 else "贴入需求，需要时把相关对话或已定约束放进上下文。",
+                 "tone": "dim"})
+    segs.append({"type": "form", "id": "optform",
+                 "fields": [{"key": "prompt", "label": "原始提示词", "control": "textarea",
+                             "value": ui["prompt"][:2000]},
+                            {"key": "context", "label": "上下文（可选：贴相关对话/约束）", "control": "textarea",
+                             "value": ui["context"][:2000]}],
+                 "submit": {"label": "优化", "call": "optimize"}})
+    if ui["busy"]:
+        segs.append({"type": "text", "text": "优化中…", "tone": "dim"})
+    if ui["result"] is not None:
+        segs.append({"type": "heading", "text": "优化结果"})
+        for piece in parts_of(ui["result"][:12000]):
+            segs.append({"type": "text", "text": piece})
+        segs.append({"type": "buttons", "items": [
+            {"label": "复制结果", "action": {"copy": ui["result"][:2000]}},
+        ]})
     return segs
 
 
@@ -185,28 +187,33 @@ def build_quick():
     return segs
 
 
-def call_model(text, purpose, tag_id, kind, context=""):
+def call_model(text, purpose, tag_id, kind, context="", side=True):
+    raw = text
     if context:
         ctx = context.strip()[-CONTEXT_CAP:]
         text = ("背景（对话上下文，只用来消解指代、约束与已定的决策，不要扩写成新需求）：\n"
                 + ctx + "\n\n待改写的需求：\n" + text)
     cid = nid()
+    entry = {"text": raw, "context": context, "side": side}
     if kind == "widget":
-        widget_pending.add(cid)
+        widget_pending[cid] = entry
     else:
-        tool_pending[cid] = tag_id
-    send({"jsonrpc": "2.0", "id": cid, "method": "model.call",
-          "params": {"purpose": purpose, "side": "polish",
-                     "messages": [{"role": "system", "text": SYSTEM},
-                                  {"role": "user", "text": text}],
-                     "max_tokens": 4000}})
+        entry["tid"] = tag_id
+        tool_pending[cid] = entry
+    params = {"purpose": purpose,
+              "messages": [{"role": "system", "text": SYSTEM},
+                           {"role": "user", "text": text}],
+              "max_tokens": 8000}
+    if side:
+        params["side"] = "polish"
+    send({"jsonrpc": "2.0", "id": cid, "method": "model.call", "params": params})
 
 
 # ---- main loop --------------------------------------------------------------
 def main():
     global mode
     send({"jsonrpc": "2.0", "id": "h1", "method": "hello",
-          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.4"}}})
+          "params": {"protocol": [1, 1], "head": {"kind": "poteto-opt", "version": "0.2.5"}}})
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -283,21 +290,35 @@ def main():
         # model.call replies
         elif "id" in m and (m["id"] in widget_pending or m["id"] in tool_pending):
             cid = m["id"]
+            failed = "error" in m
+            got = "" if failed else (m.get("result", {}).get("text") or "")
             if cid in tool_pending:
-                tid = tool_pending.pop(cid)
-                if "error" in m:
+                entry = tool_pending.pop(cid)
+                # 轻量池的推理模型可能把 max_tokens 全花在 reasoning 上，
+                # 或者池里轮到一个已经下线的模型：退回会话的模型再试一次。
+                if entry["side"] and (failed or not got.strip()):
+                    call_model(entry["text"], "opt-tool-retry", entry["tid"],
+                               "tool", entry["context"], side=False)
+                    continue
+                if failed:
                     txt = "Optimization failed: " + json.dumps(m["error"], ensure_ascii=False)
                 else:
-                    txt = m.get("result", {}).get("text") or "(no result)"
-                send({"jsonrpc": "2.0", "id": tid,
+                    txt = got or entry["text"]
+                send({"jsonrpc": "2.0", "id": entry["tid"],
                       "result": {"blocks": [{"type": "text", "text": txt}]}})
             else:
-                widget_pending.discard(cid)
+                entry = widget_pending.pop(cid)
+                if entry["side"] and (failed or not got.strip()):
+                    ui["busy"] = True
+                    push_widget()
+                    call_model(entry["text"], "opt-manual-retry", None,
+                               "widget", entry["context"], side=False)
+                    continue
                 ui["busy"] = False
-                if "error" in m:
+                if failed:
                     ui["result"] = "优化失败：" + json.dumps(m["error"], ensure_ascii=False)
                 else:
-                    ui["result"] = m.get("result", {}).get("text") or "（无返回）"
+                    ui["result"] = got or "（模型没有返回内容，换用 `models.chat` 也没出字；可以重试一次。）"
                 push_widget()
 
 
